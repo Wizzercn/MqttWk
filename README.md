@@ -50,7 +50,7 @@ MqttWk
 11. 启动后查看统计数据 `http://127.0.0.1:8922/open/api/mqttwk/info`
 
 #### 快速开始
-- JDK1.8
+- JDK 11+
 - 项目根目录执行  `mvn install` 
 - mqtt-broker 下执行 `mvn clean package nutzboot:shade` 进行打包
 - 运行并加载jar内部yaml配置文件 `java -jar mqtt-broker-xxx.jar -Dnutz.profiles.active=prod` [此时加载application-prod.yaml配置文件]
