@@ -11,6 +11,8 @@ import java.io.Serializable;
  */
 public class DupPublishMessageStore implements Serializable {
 
+    private boolean retain;
+    private boolean queued;
 	private static final long serialVersionUID = -8112511377194421600L;
 
 	private String clientId;
@@ -68,5 +70,13 @@ public class DupPublishMessageStore implements Serializable {
 		this.messageBytes = messageBytes;
 		return this;
 	}
+
+    public boolean isRetain() { return retain; }
+
+    public void setRetain(boolean retain) { this.retain = retain; }
+
+    public boolean isQueued() { return queued; }
+
+    public void setQueued(boolean queued) { this.queued = queued; }
 
 }

@@ -86,13 +86,29 @@ public class Connect {
             channel.close();
             return;
         }
-        // clientId为空或null的情况, 这里要求客户端必须提供clientId, 不管cleanSession是否为1, 此处没有参考标准协议实现
-        if (StrUtil.isBlank(msg.payload().clientIdentifier())) {
-            MqttConnAckMessage connAckMessage = (MqttConnAckMessage) MqttMessageFactory.newMessage(
-                    new MqttFixedHeader(MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0),
-                    new MqttConnAckVariableHeader(MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED, false), null);
-            channel.writeAndFlush(connAckMessage);
-            channel.close();
+        boolean mqtt5 = msg.variableHeader().version() == MqttVersion.MQTT_5.protocolLevel();
+        MqttProperties properties = new MqttProperties();
+        String identifier = msg.payload().clientIdentifier();
+        if (mqtt5) {
+            if (msg.variableHeader().properties().getProperty(MqttProperties.MqttPropertyType.AUTHENTICATION_METHOD.value()) != null) {
+                refuse(channel, MqttConnectReturnCode.CONNECTION_REFUSED_BAD_AUTHENTICATION_METHOD);
+                return;
+            }
+            for (MqttProperties.MqttPropertyType capability : new MqttProperties.MqttPropertyType[] {
+                    MqttProperties.MqttPropertyType.SHARED_SUBSCRIPTION_AVAILABLE,
+                    MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER_AVAILABLE}) {
+                properties.add(new MqttProperties.IntegerProperty(capability.value(), 0));
+            }
+            if (identifier.isEmpty()) {
+                identifier = java.util.UUID.randomUUID().toString();
+                properties.add(new MqttProperties.StringProperty(
+                        MqttProperties.MqttPropertyType.ASSIGNED_CLIENT_IDENTIFIER.value(), identifier));
+            }
+        }
+        final String clientId = identifier;
+        if (StrUtil.isBlank(clientId)) {
+            refuse(channel, mqtt5 ? MqttConnectReturnCode.CONNECTION_REFUSED_CLIENT_IDENTIFIER_NOT_VALID
+                    : MqttConnectReturnCode.CONNECTION_REFUSED_IDENTIFIER_REJECTED);
             return;
         }
         if (brokerProperties.getMqttPasswordMust()) {
@@ -100,24 +116,22 @@ public class Connect {
             String username = msg.payload().userName();
             String password = msg.payload().passwordInBytes() == null ? null : new String(msg.payload().passwordInBytes(), CharsetUtil.UTF_8);
             if (!authService.checkValid(username, password)) {
-                MqttConnAckMessage connAckMessage = (MqttConnAckMessage) MqttMessageFactory.newMessage(
-                        new MqttFixedHeader(MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0),
-                        new MqttConnAckVariableHeader(MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD, false), null);
-                channel.writeAndFlush(connAckMessage);
-                channel.close();
+                refuse(channel, mqtt5 ? MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USERNAME_OR_PASSWORD
+                        : MqttConnectReturnCode.CONNECTION_REFUSED_BAD_USER_NAME_OR_PASSWORD);
                 return;
             }
         }
         // 如果会话中已存储这个新连接的clientId, 就关闭之前该clientId的连接
         // 优化: 直接get避免containsKey+get两次Redis调用
-        SessionStore sessionStore = sessionStoreService.get(msg.payload().clientIdentifier());
+        SessionStore sessionStore = sessionStoreService.get(clientId);
+        boolean resume = !msg.variableHeader().isCleanSession() && sessionStore != null && !sessionStore.isCleanSession();
         if (sessionStore != null) {
             boolean cleanSession = sessionStore.isCleanSession();
-            if (cleanSession) {
-                sessionStoreService.remove(msg.payload().clientIdentifier());
-                subscribeStoreService.removeForClient(msg.payload().clientIdentifier());
-                dupPublishMessageStoreService.removeByClient(msg.payload().clientIdentifier());
-                dupPubRelMessageStoreService.removeByClient(msg.payload().clientIdentifier());
+            if (cleanSession || msg.variableHeader().isCleanSession()) {
+                sessionStoreService.remove(clientId);
+                subscribeStoreService.removeForClient(clientId);
+                dupPublishMessageStoreService.removeByClient(clientId);
+                dupPubRelMessageStoreService.removeByClient(clientId);
             }
             try {
                 ChannelId channelId = channelIdMap.get(sessionStore.getBrokerId() + "_" + sessionStore.getChannelId());
@@ -130,9 +144,9 @@ public class Connect {
             }
         } else {
             //如果不存在session，则清除之前的其他缓存
-            subscribeStoreService.removeForClient(msg.payload().clientIdentifier());
-            dupPublishMessageStoreService.removeByClient(msg.payload().clientIdentifier());
-            dupPubRelMessageStoreService.removeByClient(msg.payload().clientIdentifier());
+            subscribeStoreService.removeForClient(clientId);
+            dupPublishMessageStoreService.removeByClient(clientId);
+            dupPubRelMessageStoreService.removeByClient(clientId);
         }
         // 处理连接心跳包
         int expire = 0;
@@ -143,8 +157,11 @@ public class Connect {
             expire = Math.round(msg.variableHeader().keepAliveTimeSeconds() * 1.5f);
             channel.pipeline().addFirst("idle", new IdleStateHandler(0, 0, expire));
         }
+        MqttProperties.IntegerProperty interval = (MqttProperties.IntegerProperty) msg.variableHeader().properties()
+                .getProperty(MqttProperties.MqttPropertyType.SESSION_EXPIRY_INTERVAL.value());
+        long expiry = interval == null ? 0 : Integer.toUnsignedLong(interval.value());
         // 处理遗嘱信息
-        sessionStore = new SessionStore(brokerProperties.getId(), msg.payload().clientIdentifier(), channel.id().asLongText(), msg.variableHeader().isCleanSession(), null, expire);
+        sessionStore = new SessionStore(brokerProperties.getId(), clientId, channel.id().asLongText(), mqtt5 ? expiry == 0 : msg.variableHeader().isCleanSession(), null, expire);
         if (msg.variableHeader().isWillFlag()) {
             MqttPublishMessage willMessage = (MqttPublishMessage) MqttMessageFactory.newMessage(
                     new MqttFixedHeader(MqttMessageType.PUBLISH, false, MqttQoS.valueOf(msg.variableHeader().willQos()), msg.variableHeader().isWillRetain(), 0),
@@ -152,33 +169,44 @@ public class Connect {
             sessionStore.setWillMessage(willMessage);
         }
         // 至此存储会话信息及返回接受客户端连接
-        sessionStoreService.put(msg.payload().clientIdentifier(), sessionStore, expire);
+        sessionStore.setSessionExpiryInterval(expiry);
+        sessionStoreService.put(clientId, sessionStore, mqtt5 ? 0 : expire);
         // 将clientId存储到channel的map中
-        channel.attr(AttributeKey.valueOf("clientId")).set(msg.payload().clientIdentifier());
-        // 优化: 刚put过, sessionPresent一定存在, 不需要再containsKey查询Redis
-        boolean sessionPresent = !msg.variableHeader().isCleanSession();
+        channel.attr(AttributeKey.valueOf("clientId")).set(clientId);
+        channel.attr(MQTT_5_CONNECTION).set(mqtt5);
         MqttConnAckMessage okResp = (MqttConnAckMessage) MqttMessageFactory.newMessage(
                 new MqttFixedHeader(MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0),
-                new MqttConnAckVariableHeader(MqttConnectReturnCode.CONNECTION_ACCEPTED, sessionPresent), null);
+                new MqttConnAckVariableHeader(MqttConnectReturnCode.CONNECTION_ACCEPTED, resume, properties), null);
         channel.writeAndFlush(okResp);
-        LOGGER.debug("CONNECT - clientId: {}, cleanSession: {}", msg.payload().clientIdentifier(), msg.variableHeader().isCleanSession());
+        LOGGER.debug("CONNECT - clientId: {}, cleanSession: {}", clientId, msg.variableHeader().isCleanSession());
         // 如果cleanSession为0, 需要重发同一clientId存储的未完成的QoS1和QoS2的DUP消息
-        if (!msg.variableHeader().isCleanSession()) {
-            List<DupPublishMessageStore> dupPublishMessageStoreList = dupPublishMessageStoreService.get(msg.payload().clientIdentifier());
-            List<DupPubRelMessageStore> dupPubRelMessageStoreList = dupPubRelMessageStoreService.get(msg.payload().clientIdentifier());
+        if (resume) {
+            List<DupPublishMessageStore> dupPublishMessageStoreList = dupPublishMessageStoreService.get(clientId);
+            List<DupPubRelMessageStore> dupPubRelMessageStoreList = dupPubRelMessageStoreService.get(clientId);
             dupPublishMessageStoreList.forEach(dupPublishMessageStore -> {
                 MqttPublishMessage publishMessage = (MqttPublishMessage) MqttMessageFactory.newMessage(
-                        new MqttFixedHeader(MqttMessageType.PUBLISH, true, MqttQoS.valueOf(dupPublishMessageStore.getMqttQoS()), false, 0),
+                        new MqttFixedHeader(MqttMessageType.PUBLISH, !dupPublishMessageStore.isQueued(), MqttQoS.valueOf(dupPublishMessageStore.getMqttQoS()), dupPublishMessageStore.isRetain(), 0),
                         new MqttPublishVariableHeader(dupPublishMessageStore.getTopic(), dupPublishMessageStore.getMessageId()), Unpooled.buffer().writeBytes(dupPublishMessageStore.getMessageBytes()));
+                if (dupPublishMessageStore.isQueued()) {
+                    dupPublishMessageStore.setQueued(false);
+                    dupPublishMessageStoreService.put(clientId, dupPublishMessageStore);
+                }
                 channel.writeAndFlush(publishMessage);
             });
             dupPubRelMessageStoreList.forEach(dupPubRelMessageStore -> {
                 MqttMessage pubRelMessage = MqttMessageFactory.newMessage(
-                        new MqttFixedHeader(MqttMessageType.PUBREL, true, MqttQoS.AT_MOST_ONCE, false, 0),
+                        new MqttFixedHeader(MqttMessageType.PUBREL, false, MqttQoS.AT_LEAST_ONCE, false, 0),
                         MqttMessageIdVariableHeader.from(dupPubRelMessageStore.getMessageId()), null);
                 channel.writeAndFlush(pubRelMessage);
             });
         }
     }
 
+    public static final AttributeKey<Boolean> MQTT_5_CONNECTION = AttributeKey.valueOf(Connect.class, "mqtt5");
+
+    private static void refuse(Channel channel, MqttConnectReturnCode reason) {
+        channel.writeAndFlush(new MqttConnAckMessage(
+                new MqttFixedHeader(MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0),
+                new MqttConnAckVariableHeader(reason, false))).addListener(io.netty.channel.ChannelFutureListener.CLOSE);
+    }
 }

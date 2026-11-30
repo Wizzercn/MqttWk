@@ -13,6 +13,7 @@ import java.io.Serializable;
  * 会话存储
  */
 public class SessionStore implements Serializable {
+    private long sessionExpiryInterval;
     private static final long serialVersionUID = -1L;
 
     private String brokerId;
@@ -90,4 +91,8 @@ public class SessionStore implements Serializable {
         this.willMessage = willMessage;
         return this;
     }
+    public long getSessionExpiryInterval() { return sessionExpiryInterval; }
+
+    public void setSessionExpiryInterval(long sessionExpiryInterval) { this.sessionExpiryInterval = sessionExpiryInterval; }
+
 }

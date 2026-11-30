@@ -68,7 +68,9 @@ public class Publish {
         if (currentSession != null) {
             ChannelId channelId = channelIdMap.get(currentSession.getBrokerId() + "_" + currentSession.getChannelId());
             if (brokerProperties.getId().equals(currentSession.getBrokerId()) && channelId != null) {
-                sessionStoreService.expire(clientId, currentSession.getExpire());
+                if (!Boolean.TRUE.equals(channel.attr(Connect.MQTT_5_CONNECTION).get()) && currentSession.getExpire() > 0) {
+                    sessionStoreService.expire(clientId, currentSession.getExpire());
+                }
             }
         }
         // 优化: payload只读取一次, 所有QoS分支和retain共用
@@ -79,10 +81,10 @@ public class Publish {
         // 构建内部消息并转发
         InternalMessage internalMessage = new InternalMessage().setTopic(topic)
                 .setMqttQoS(qosLevel.value()).setMessageBytes(messageBytes)
-                .setDup(false).setRetain(false).setClientId(clientId);
+                .setDup(false).setRetain(msg.fixedHeader().isRetain()).setClientId(clientId);
         internalCommunication.internalSend(internalMessage);
         // 本地发布消息给订阅者
-        this.sendPublishMessage(topic, qosLevel, messageBytes, false, false);
+        this.sendPublishMessage(clientId, topic, qosLevel, messageBytes, msg.fixedHeader().isRetain(), false, true);
         // QoS=1 返回PUBACK
         if (qosLevel == MqttQoS.AT_LEAST_ONCE) {
             this.sendPubAckMessage(channel, msg.variableHeader().packetId());
@@ -98,40 +100,43 @@ public class Publish {
             } else {
                 RetainMessageStore retainMessageStore = new RetainMessageStore().setTopic(topic).setMqttQoS(qosLevel.value())
                         .setMessageBytes(messageBytes);
+                retainMessageStore.setPublisher(clientId);
                 retainMessageStoreService.put(topic, retainMessageStore);
             }
         }
     }
 
-    private void sendPublishMessage(String topic, MqttQoS mqttQoS, byte[] messageBytes, boolean retain, boolean dup) {
+    public void sendPublishMessage(String publisher, String topic, MqttQoS mqttQoS, byte[] messageBytes, boolean retain, boolean dup, boolean origin) {
         List<SubscribeStore> subscribeStores = subscribeStoreService.search(topic);
         for (SubscribeStore subscribeStore : subscribeStores) {
             // 优化: 直接get, 避免containsKey+get两次Redis调用
             SessionStore sessionStore = sessionStoreService.get(subscribeStore.getClientId());
-            if (sessionStore == null) {
+            if (sessionStore == null || (subscribeStore.isNoLocal() && subscribeStore.getClientId().equals(publisher))) {
                 continue;
             }
             // 订阅者收到MQTT消息的QoS级别, 最终取决于发布消息的QoS和主题订阅的QoS
             MqttQoS respQoS = mqttQoS.value() > subscribeStore.getMqttQoS() ? MqttQoS.valueOf(subscribeStore.getMqttQoS()) : mqttQoS;
+            boolean offline = sessionStore.getChannelId() == null;
+            if (offline ? !origin || respQoS == MqttQoS.AT_MOST_ONCE
+                    : !brokerProperties.getId().equals(sessionStore.getBrokerId())) continue;
+            boolean deliveryRetain = retain && subscribeStore.isRetainAsPublished();
             int messageId = 0;
             // QoS > 0 需要消息ID和重复消息存储
             if (respQoS != MqttQoS.AT_MOST_ONCE) {
                 messageId = messageIdService.getNextMessageId();
                 DupPublishMessageStore dupPublishMessageStore = new DupPublishMessageStore().setClientId(subscribeStore.getClientId())
                         .setTopic(topic).setMqttQoS(respQoS.value()).setMessageBytes(messageBytes).setMessageId(messageId);
+                dupPublishMessageStore.setQueued(offline);
+                dupPublishMessageStore.setRetain(deliveryRetain);
                 dupPublishMessageStoreService.put(subscribeStore.getClientId(), dupPublishMessageStore);
             }
-            MqttPublishMessage publishMessage = (MqttPublishMessage) MqttMessageFactory.newMessage(
-                    new MqttFixedHeader(MqttMessageType.PUBLISH, dup, respQoS, retain, 0),
-                    new MqttPublishVariableHeader(topic, messageId), Unpooled.buffer().writeBytes(messageBytes));
-            LOGGER.debug("PUBLISH - clientId: {}, topic: {}, Qos: {}, messageId: {}", subscribeStore.getClientId(), topic, respQoS.value(), messageId);
-            // 优化: sessionStore已经在前面获取, 不再重复查询Redis
+            if (offline) continue;
             ChannelId channelId = channelIdMap.get(sessionStore.getBrokerId() + "_" + sessionStore.getChannelId());
-            if (channelId != null) {
-                Channel channel = channelGroup.find(channelId);
-                if (channel != null) {
-                    channel.writeAndFlush(publishMessage);
-                }
+            Channel recipient = channelId == null ? null : channelGroup.find(channelId);
+            if (recipient != null) {
+                recipient.writeAndFlush(new MqttPublishMessage(
+                        new MqttFixedHeader(MqttMessageType.PUBLISH, dup, respQoS, deliveryRetain, 0),
+                        new MqttPublishVariableHeader(topic, messageId), Unpooled.wrappedBuffer(messageBytes)));
             }
         }
     }

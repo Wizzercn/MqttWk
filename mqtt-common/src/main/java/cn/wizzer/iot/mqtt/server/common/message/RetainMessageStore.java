@@ -13,6 +13,12 @@ public class RetainMessageStore implements Serializable {
 
 	private static final long serialVersionUID = -7548204047370972779L;
 
+	private String publisher;
+
+	public String getPublisher() { return publisher; }
+
+	public void setPublisher(String publisher) { this.publisher = publisher; }
+
 	private String topic;
 
 	private byte[] messageBytes;

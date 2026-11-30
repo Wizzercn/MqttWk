@@ -16,6 +16,8 @@ public interface ISubscribeStoreService {
 	 */
 	void put(String topicFilter, SubscribeStore subscribeStore);
 
+	boolean contains(String topicFilter, String clientId);
+
 	/**
 	 * 删除订阅
 	 */

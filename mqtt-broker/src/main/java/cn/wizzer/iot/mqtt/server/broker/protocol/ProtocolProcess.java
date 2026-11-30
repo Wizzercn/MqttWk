@@ -94,7 +94,7 @@ public class ProtocolProcess {
         if (subscribe == null) {
             synchronized (this) {
                 if (subscribe == null) {
-                    subscribe = new Subscribe(subscribeStoreService, messageIdService, messageStoreService);
+                    subscribe = new Subscribe(subscribeStoreService, messageIdService, messageStoreService, dupPublishMessageStoreService);
                 }
             }
         }

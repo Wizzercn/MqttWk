@@ -2,7 +2,6 @@ package cn.wizzer.iot.mqtt.server.store.cache;
 
 import cn.wizzer.iot.mqtt.server.common.subscribe.SubscribeStore;
 import com.alibaba.fastjson.JSONObject;
-import org.nutz.aop.interceptor.async.Async;
 import org.nutz.integration.jedis.JedisAgent;
 import org.nutz.integration.jedis.RedisService;
 import org.nutz.ioc.loader.annotation.Inject;
@@ -40,7 +39,6 @@ public class SubscribeWildcardCache {
         return redisService.hexists(CACHE_PRE + topic, clientId);
     }
 
-    @Async
     public void remove(String topic, String clientId) {
         redisService.srem(CACHE_CLIENT_PRE + clientId, topic);
         redisService.hdel(CACHE_PRE + topic, clientId);
@@ -49,15 +47,11 @@ public class SubscribeWildcardCache {
         }
     }
 
-    @Async
     public void removeForClient(String clientId) {
         for (String topic : redisService.smembers(CACHE_CLIENT_PRE + clientId)) {
-            redisService.hdel(CACHE_PRE + topic, clientId);
-            if (redisService.hlen(CACHE_PRE + topic) == 0) {
-                redisService.srem(CACHE_TOPIC, topic);
-            }
+            if (!topic.contains("#") && !topic.contains("+")) continue;
+            remove(topic, clientId);
         }
-        redisService.del(CACHE_CLIENT_PRE + clientId);
     }
 
     public Map<String, ConcurrentHashMap<String, SubscribeStore>> all() {

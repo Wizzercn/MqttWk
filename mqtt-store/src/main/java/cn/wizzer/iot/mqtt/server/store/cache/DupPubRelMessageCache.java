@@ -2,7 +2,6 @@ package cn.wizzer.iot.mqtt.server.store.cache;
 
 import cn.wizzer.iot.mqtt.server.common.message.DupPubRelMessageStore;
 import com.alibaba.fastjson.JSONObject;
-import org.nutz.aop.interceptor.async.Async;
 import org.nutz.integration.jedis.RedisService;
 import org.nutz.ioc.impl.PropertiesProxy;
 import org.nutz.ioc.loader.annotation.Inject;
@@ -42,12 +41,10 @@ public class DupPubRelMessageCache {
         return redisService.exists(CACHE_PRE + clientId);
     }
 
-    @Async
     public void remove(String clientId, Integer messageId) {
         redisService.hdel(CACHE_PRE + clientId, String.valueOf(messageId));
     }
 
-    @Async
     public void remove(String clientId) {
         redisService.del(CACHE_PRE + clientId);
     }

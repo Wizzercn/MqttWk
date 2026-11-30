@@ -11,6 +11,8 @@ import java.io.Serializable;
  */
 public class SubscribeStore implements Serializable {
 
+    private boolean noLocal;
+    private boolean retainAsPublished;
 	private static final long serialVersionUID = 1276156087085594264L;
 
 	private String clientId;
@@ -51,4 +53,12 @@ public class SubscribeStore implements Serializable {
 		this.mqttQoS = mqttQoS;
 		return this;
 	}
+    public boolean isNoLocal() { return noLocal; }
+
+    public void setNoLocal(boolean noLocal) { this.noLocal = noLocal; }
+
+    public boolean isRetainAsPublished() { return retainAsPublished; }
+
+    public void setRetainAsPublished(boolean retainAsPublished) { this.retainAsPublished = retainAsPublished; }
+
 }

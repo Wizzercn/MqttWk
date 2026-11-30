@@ -27,6 +27,8 @@ public interface ISessionStoreService {
     /**
      * clientId的会话是否存在
      */
+    void detach(String clientId, String channelId, long expiry);
+
     boolean containsKey(String clientId);
 
     /**

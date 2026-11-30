@@ -73,9 +73,8 @@ public class WebApiController {
             //如果开启集群功能
             if (brokerProperties.getClusterEnabled()) {
                 redisCluster.sendMessage(message);
-            } else {
-                internalSendServer.sendPublishMessage(message.getClientId(), message.getTopic(), MqttQoS.valueOf(message.getMqttQoS()), message.getMessageBytes(), message.isRetain(), message.isDup());
             }
+            internalSendServer.sendPublishMessage(message.getClientId(), message.getTopic(), MqttQoS.valueOf(message.getMqttQoS()), message.getMessageBytes(), message.isRetain(), message.isDup(), true);
             nutMap.put("code", 0);
             nutMap.put("msg", "success");
         } catch (Exception e) {
@@ -148,12 +147,14 @@ public class WebApiController {
             }
             List<NutMap> dataList = new ArrayList<>();
             for (String k : keys) {
+                String session = redisService.get(k);
+                if (session == null || com.alibaba.fastjson.JSONObject.parseObject(session).getString("channelId") == null) continue;
                 dataList.add(NutMap.NEW()
                         .addv("clientId", k.substring(k.lastIndexOf(":") + 1))
                         .addv("topics", redisService.smembers(CACHE_CLIENT_PRE + k.substring(k.lastIndexOf(":") + 1)))
                 );
             }
-            data.addv("total", keys.size());
+            data.addv("total", dataList.size());
             data.addv("list", dataList);
             nutMap.put("code", 0);
             nutMap.put("msg", "");

@@ -8,7 +8,6 @@ import cn.wizzer.iot.mqtt.server.common.session.ISessionStoreService;
 import cn.wizzer.iot.mqtt.server.common.session.SessionStore;
 import cn.wizzer.iot.mqtt.server.store.util.StoreUtil;
 import com.alibaba.fastjson.JSON;
-import org.nutz.aop.interceptor.async.Async;
 import org.nutz.integration.jedis.RedisService;
 import org.nutz.ioc.loader.annotation.Inject;
 import org.nutz.ioc.loader.annotation.IocBean;
@@ -61,7 +60,17 @@ public class SessionStoreService implements ISessionStoreService {
 
 
     @Override
-    @Async
+    public void detach(String clientId, String channelId, long expiry) {
+        // Compare the owner and detach atomically so a late close cannot expire a replacement connection.
+        String script = "local raw=redis.call('get',KEYS[1]); if not raw then return 0 end; "
+                + "local s=cjson.decode(raw); if s.channelId~=ARGV[1] then return 0 end; "
+                + "if ARGV[2]=='0' then return redis.call('del',KEYS[1]) end; "
+                + "s.channelId=nil; s.hasWillMessage=false; redis.call('set',KEYS[1],cjson.encode(s)); "
+                + "if ARGV[2]~='4294967295' then redis.call('expire',KEYS[1],ARGV[2]) end; return 1";
+        redisService.eval(script, 1, CACHE_PRE + clientId, channelId, Long.toString(expiry));
+    }
+
+    @Override
     public void remove(String clientId) {
         redisService.del(CACHE_PRE + clientId);
     }

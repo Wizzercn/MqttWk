@@ -4,6 +4,7 @@
 
 package cn.wizzer.iot.mqtt.server.store.message;
 
+import cn.wizzer.iot.mqtt.server.common.subscribe.TopicFilter;
 import cn.hutool.core.util.StrUtil;
 import cn.wizzer.iot.mqtt.server.common.message.IRetainMessageStoreService;
 import cn.wizzer.iot.mqtt.server.common.message.RetainMessageStore;
@@ -48,32 +49,8 @@ public class RetainMessageStoreService implements IRetainMessageStoreService {
                 retainMessageStores.add(retainMessageCache.get(topicFilter));
             }
         } else {
-            // 优化: 预先分割topicFilter, 避免在循环中重复分割
-            List<String> splitTopicFilters = StrUtil.split(topicFilter, '/');
-            retainMessageCache.all().forEach((topic, val) -> {
-                List<String> splitTopics = StrUtil.split(topic, '/');
-                if (splitTopics.size() >= splitTopicFilters.size()) {
-                    // 优化: 使用StringBuilder替代String拼接
-                    StringBuilder sb = new StringBuilder();
-                    for (int i = 0; i < splitTopicFilters.size(); i++) {
-                        String value = splitTopicFilters.get(i);
-                        if (value.equals("+")) {
-                            sb.append("+/");
-                        } else if (value.equals("#")) {
-                            sb.append("#/");
-                            break;
-                        } else {
-                            sb.append(splitTopics.get(i)).append('/');
-                        }
-                    }
-                    // 移除末尾的 /
-                    if (sb.length() > 0 && sb.charAt(sb.length() - 1) == '/') {
-                        sb.setLength(sb.length() - 1);
-                    }
-                    if (topicFilter.equals(sb.toString())) {
-                        retainMessageStores.add(val);
-                    }
-                }
+            retainMessageCache.all().forEach((topic, message) -> {
+                if (TopicFilter.matches(topicFilter, topic)) retainMessageStores.add(message);
             });
         }
         return retainMessageStores;

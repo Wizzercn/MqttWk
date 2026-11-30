@@ -24,6 +24,7 @@ public class StoreUtil {
             sessionStore.put("channelId", store.getChannelId());
             sessionStore.put("cleanSession", store.isCleanSession());
             sessionStore.put("brokerId", store.getBrokerId());
+            sessionStore.put("sessionExpiryInterval", store.getSessionExpiryInterval());
             sessionStore.put("expire", store.getExpire());
             MqttPublishMessage msg = store.getWillMessage();
             if (null != msg) {
@@ -69,6 +70,7 @@ public class StoreUtil {
         sessionStore.setClientId(store.getString("clientId"));
         sessionStore.setCleanSession(store.getBoolean("cleanSession"));
         sessionStore.setBrokerId(store.getString("brokerId"));
+        sessionStore.setSessionExpiryInterval(store.getLong("sessionExpiryInterval", 0));
         sessionStore.setExpire(store.getInt("expire"));
         return sessionStore;
     }

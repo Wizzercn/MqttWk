@@ -37,7 +37,7 @@ MqttWk
 ```
 
 #### 功能说明
-1. 参考MQTT3.1.1规范实现
+1. 同一端口支持 MQTT 3.1.1 和 MQTT 5.0 基础发布、订阅。MQTT 5 支持普通主题、通配符、No Local 和 Retain As Published。客户端设置非零 Session Expiry Interval 后，可在有效期内使用相同 Client ID 和 Clean Start=0 恢复订阅及待投递的 QoS 1/2 消息。共享订阅、订阅标识符和增强认证暂未支持，发布属性暂不透传。
 2. 完整的QoS服务质量等级实现
 3. 遗嘱消息, 保留消息及消息分发重试
 4. 心跳机制

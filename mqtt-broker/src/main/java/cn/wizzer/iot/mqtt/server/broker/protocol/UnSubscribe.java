@@ -28,14 +28,22 @@ public class UnSubscribe {
 
 	public void processUnSubscribe(Channel channel, MqttUnsubscribeMessage msg) {
 		List<String> topicFilters = msg.payload().topics();
-		String clinetId = (String) channel.attr(AttributeKey.valueOf("clientId")).get();
-		topicFilters.forEach(topicFilter -> {
-			subscribeStoreService.remove(topicFilter, clinetId);
-			LOGGER.debug("UNSUBSCRIBE - clientId: {}, topicFilter: {}", clinetId, topicFilter);
-		});
+		String clientId = (String) channel.attr(AttributeKey.valueOf("clientId")).get();
+		boolean mqtt5 = Boolean.TRUE.equals(channel.attr(Connect.MQTT_5_CONNECTION).get());
+		short[] reasons = new short[topicFilters.size()];
+		for (int i = 0; i < topicFilters.size(); i++) {
+			String topicFilter = topicFilters.get(i);
+			if (mqtt5 && !subscribeStoreService.contains(topicFilter, clientId)) {
+				reasons[i] = 0x11;
+				continue;
+			}
+			subscribeStoreService.remove(topicFilter, clientId);
+			LOGGER.debug("UNSUBSCRIBE - clientId: {}, topicFilter: {}", clientId, topicFilter);
+		}
 		MqttUnsubAckMessage unsubAckMessage = (MqttUnsubAckMessage) MqttMessageFactory.newMessage(
 			new MqttFixedHeader(MqttMessageType.UNSUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0),
-			MqttMessageIdVariableHeader.from(msg.variableHeader().messageId()), null);
+			new MqttMessageIdAndPropertiesVariableHeader(msg.variableHeader().messageId(), MqttProperties.NO_PROPERTIES),
+			mqtt5 ? new MqttUnsubAckPayload(reasons) : null);
 		channel.writeAndFlush(unsubAckMessage);
 	}
 

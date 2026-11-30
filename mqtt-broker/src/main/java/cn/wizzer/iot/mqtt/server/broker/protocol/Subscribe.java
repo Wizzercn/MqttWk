@@ -4,6 +4,9 @@
 
 package cn.wizzer.iot.mqtt.server.broker.protocol;
 
+import cn.wizzer.iot.mqtt.server.common.subscribe.TopicFilter;
+import cn.wizzer.iot.mqtt.server.common.message.DupPublishMessageStore;
+import cn.wizzer.iot.mqtt.server.common.message.IDupPublishMessageStoreService;
 import cn.hutool.core.util.StrUtil;
 import cn.wizzer.iot.mqtt.server.common.message.IMessageIdService;
 import cn.wizzer.iot.mqtt.server.common.message.IRetainMessageStoreService;
@@ -33,7 +36,10 @@ public class Subscribe {
 
 	private IRetainMessageStoreService retainMessageStoreService;
 
-	public Subscribe(ISubscribeStoreService subscribeStoreService, IMessageIdService messageIdService, IRetainMessageStoreService retainMessageStoreService) {
+	private final IDupPublishMessageStoreService pending;
+
+	public Subscribe(ISubscribeStoreService subscribeStoreService, IMessageIdService messageIdService, IRetainMessageStoreService retainMessageStoreService, IDupPublishMessageStoreService pending) {
+		this.pending = pending;
 		this.subscribeStoreService = subscribeStoreService;
 		this.messageIdService = messageIdService;
 		this.retainMessageStoreService = retainMessageStoreService;
@@ -41,13 +47,30 @@ public class Subscribe {
 
 	public void processSubscribe(Channel channel, MqttSubscribeMessage msg) {
 		List<MqttTopicSubscription> topicSubscriptions = msg.payload().topicSubscriptions();
-		if (this.validTopicFilter(topicSubscriptions)) {
+		boolean mqtt5 = Boolean.TRUE.equals(channel.attr(Connect.MQTT_5_CONNECTION).get());
+		if (mqtt5 || this.validTopicFilter(topicSubscriptions)) {
 			String clientId = (String) channel.attr(AttributeKey.valueOf("clientId")).get();
 			List<Integer> mqttQoSList = new ArrayList<Integer>();
+			List<MqttTopicSubscription> replay = new ArrayList<>();
 			topicSubscriptions.forEach(topicSubscription -> {
 				String topicFilter = topicSubscription.topicName();
 				MqttQoS mqttQoS = topicSubscription.qualityOfService();
+				if (mqtt5) {
+					int failure = subscriptionFailure(msg, topicSubscription);
+					if (failure != 0) {
+						mqttQoSList.add(failure);
+						return;
+					}
+				}
+				MqttSubscriptionOption.RetainedHandlingPolicy policy = topicSubscription.option().retainHandling();
+				if (policy == MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE ||
+						(policy == MqttSubscriptionOption.RetainedHandlingPolicy.SEND_AT_SUBSCRIBE_IF_NOT_YET_EXISTS &&
+								!subscribeStoreService.contains(topicFilter, clientId))) {
+					replay.add(topicSubscription);
+				}
 				SubscribeStore subscribeStore = new SubscribeStore(clientId, topicFilter, mqttQoS.value());
+				subscribeStore.setNoLocal(mqtt5 && topicSubscription.option().isNoLocal());
+				subscribeStore.setRetainAsPublished(mqtt5 && topicSubscription.option().isRetainAsPublished());
 				subscribeStoreService.put(topicFilter, subscribeStore);
 				mqttQoSList.add(mqttQoS.value());
 				LOGGER.debug("SUBSCRIBE - clientId: {}, topFilter: {}, QoS: {}", clientId, topicFilter, mqttQoS.value());
@@ -58,14 +81,23 @@ public class Subscribe {
 				new MqttSubAckPayload(mqttQoSList));
 			channel.writeAndFlush(subAckMessage);
 			// 发布保留消息
-			topicSubscriptions.forEach(topicSubscription -> {
+			replay.forEach(topicSubscription -> {
 				String topicFilter = topicSubscription.topicName();
 				MqttQoS mqttQoS = topicSubscription.qualityOfService();
-				this.sendRetainMessage(channel, topicFilter, mqttQoS);
+				this.sendRetainMessage(channel, clientId, topicFilter, mqttQoS, topicSubscription.option().isNoLocal());
 			});
 		} else {
 			channel.close();
 		}
+	}
+
+	private int subscriptionFailure(MqttSubscribeMessage msg, MqttTopicSubscription subscription) {
+		String filter = subscription.topicName();
+		if (msg.idAndPropertiesVariableHeader().properties().getProperty(
+				MqttProperties.MqttPropertyType.SUBSCRIPTION_IDENTIFIER.value()) != null) return 0xA1;
+		if (filter.startsWith("$share/")) return 0x9E;
+		if (!TopicFilter.valid(filter)) return 0x8F;
+		return 0;
 	}
 
 	private boolean validTopicFilter(List<MqttTopicSubscription> topicSubscriptions) {
@@ -86,33 +118,24 @@ public class Subscribe {
 		return true;
 	}
 
-	private void sendRetainMessage(Channel channel, String topicFilter, MqttQoS mqttQoS) {
+	private void sendRetainMessage(Channel channel, String clientId, String topicFilter, MqttQoS mqttQoS, boolean noLocal) {
 		List<RetainMessageStore> retainMessageStores = retainMessageStoreService.search(topicFilter);
 		retainMessageStores.forEach(retainMessageStore -> {
+			if (noLocal && clientId.equals(retainMessageStore.getPublisher())) return;
 			MqttQoS respQoS = retainMessageStore.getMqttQoS() > mqttQoS.value() ? mqttQoS : MqttQoS.valueOf(retainMessageStore.getMqttQoS());
-			if (respQoS == MqttQoS.AT_MOST_ONCE) {
-				MqttPublishMessage publishMessage = (MqttPublishMessage) MqttMessageFactory.newMessage(
-					new MqttFixedHeader(MqttMessageType.PUBLISH, false, respQoS, false, 0),
-					new MqttPublishVariableHeader(retainMessageStore.getTopic(), 0), Unpooled.buffer().writeBytes(retainMessageStore.getMessageBytes()));
-				LOGGER.debug("PUBLISH - clientId: {}, topic: {}, Qos: {}", (String) channel.attr(AttributeKey.valueOf("clientId")).get(), retainMessageStore.getTopic(), respQoS.value());
-				channel.writeAndFlush(publishMessage);
+			int messageId = 0;
+			if (respQoS != MqttQoS.AT_MOST_ONCE) {
+				messageId = messageIdService.getNextMessageId();
+				DupPublishMessageStore message = new DupPublishMessageStore().setClientId(clientId)
+					.setTopic(retainMessageStore.getTopic()).setMessageId(messageId)
+					.setMqttQoS(respQoS.value()).setMessageBytes(retainMessageStore.getMessageBytes());
+				message.setRetain(true);
+				pending.put(clientId, message);
 			}
-			if (respQoS == MqttQoS.AT_LEAST_ONCE) {
-				int messageId = messageIdService.getNextMessageId();
-				MqttPublishMessage publishMessage = (MqttPublishMessage) MqttMessageFactory.newMessage(
-					new MqttFixedHeader(MqttMessageType.PUBLISH, false, respQoS, false, 0),
-					new MqttPublishVariableHeader(retainMessageStore.getTopic(), messageId), Unpooled.buffer().writeBytes(retainMessageStore.getMessageBytes()));
-				LOGGER.debug("PUBLISH - clientId: {}, topic: {}, Qos: {}, messageId: {}", (String) channel.attr(AttributeKey.valueOf("clientId")).get(), retainMessageStore.getTopic(), respQoS.value(), messageId);
-				channel.writeAndFlush(publishMessage);
-			}
-			if (respQoS == MqttQoS.EXACTLY_ONCE) {
-				int messageId = messageIdService.getNextMessageId();
-				MqttPublishMessage publishMessage = (MqttPublishMessage) MqttMessageFactory.newMessage(
-					new MqttFixedHeader(MqttMessageType.PUBLISH, false, respQoS, false, 0),
-					new MqttPublishVariableHeader(retainMessageStore.getTopic(), messageId), Unpooled.buffer().writeBytes(retainMessageStore.getMessageBytes()));
-				LOGGER.debug("PUBLISH - clientId: {}, topic: {}, Qos: {}, messageId: {}", (String) channel.attr(AttributeKey.valueOf("clientId")).get(), retainMessageStore.getTopic(), respQoS.value(), messageId);
-				channel.writeAndFlush(publishMessage);
-			}
+			channel.writeAndFlush(new MqttPublishMessage(
+				new MqttFixedHeader(MqttMessageType.PUBLISH, false, respQoS, true, 0),
+				new MqttPublishVariableHeader(retainMessageStore.getTopic(), messageId),
+				Unpooled.wrappedBuffer(retainMessageStore.getMessageBytes())));
 		});
 	}
 

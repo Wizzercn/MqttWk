@@ -37,7 +37,7 @@ MqttWk
 ```
 
 #### Features
-1. Implemented according to MQTT 3.1.1 specification
+1. MQTT 3.1.1 and basic MQTT 5.0 publish/subscribe share the same listener. MQTT 5 supports exact and wildcard filters, No Local and Retain As Published. Set a nonzero Session Expiry Interval and reconnect before expiry with the same Client ID and Clean Start=0 to resume subscriptions and pending QoS 1/2 deliveries. Shared subscriptions, subscription identifiers, enhanced authentication and forwarding publish properties are currently unsupported.
 2. Complete QoS service quality level implementation
 3. Last will messages, retained messages, and message distribution retry
 4. Heartbeat mechanism

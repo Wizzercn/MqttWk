@@ -42,7 +42,9 @@ public class PingReq {
         if (sessionStore != null) {
             ChannelId channelId = channelIdMap.get(sessionStore.getBrokerId() + "_" + sessionStore.getChannelId());
             if (brokerProperties.getId().equals(sessionStore.getBrokerId()) && channelId != null) {
-                sessionStoreService.expire(clientId, sessionStore.getExpire());
+                if (!Boolean.TRUE.equals(channel.attr(Connect.MQTT_5_CONNECTION).get()) && sessionStore.getExpire() > 0) {
+                    sessionStoreService.expire(clientId, sessionStore.getExpire());
+                }
                 MqttMessage pingRespMessage = MqttMessageFactory.newMessage(
                         new MqttFixedHeader(MqttMessageType.PINGRESP, false, MqttQoS.AT_MOST_ONCE, false, 0), null, null);
                 LOGGER.debug("PINGREQ - clientId: {}", clientId);

@@ -44,6 +44,9 @@ public class BrokerHandler extends SimpleChannelInboundHandler<MqttMessage> {
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         super.channelInactive(ctx);
+        if (Boolean.TRUE.equals(ctx.channel().attr(cn.wizzer.iot.mqtt.server.broker.protocol.Connect.MQTT_5_CONNECTION).get())) {
+            protocolProcess.disConnect().detachMqtt5(ctx.channel(), null);
+        }
         this.channelGroup.remove(ctx.channel());
         this.channelIdMap.remove(brokerProperties.getId() + "_" + ctx.channel().id().asLongText());
     }
